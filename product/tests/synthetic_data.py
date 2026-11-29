@@ -3,13 +3,10 @@ import os
 import random
 from typing import List
 from product.dataset import Dataset
+from product.datasets import CREDIT_CARD_XLS_PATH
 from product.instance import Instance
 from product.xls_parser import XLSParser
-from pathlib import Path
 
-DEFAULT_CREDIT_XLS_PATH = str(
-    Path(__file__).resolve().parents[1] / "datasets" / "default of credit card clients.xls"
-)
 
 def generate_linear_clusters(
     n_samples: int = 100,
@@ -33,6 +30,7 @@ def generate_linear_clusters(
     feature_names = [f"f_{i}" for i in range(n_features)]
     return Dataset(instances=instances, feature_names=feature_names)
 
+
 def generate_quadrant_clusters(n_samples: int = 120, seed: int = 42) -> Dataset:
     """Generates a 2D non-linear XOR-like quadrant dataset requiring multi-level tree splits."""
     rng = random.Random(seed)
@@ -52,6 +50,7 @@ def generate_quadrant_clusters(n_samples: int = 120, seed: int = 42) -> Dataset:
     rng.shuffle(instances)
     return Dataset(instances=instances, feature_names=["x", "y"])
 
+
 def generate_concentric_rings(n_samples: int = 120, seed: int = 42) -> Dataset:
     """Generates two concentric circular rings (inner = 0, outer = 1)."""
     rng = random.Random(seed)
@@ -69,8 +68,9 @@ def generate_concentric_rings(n_samples: int = 120, seed: int = 42) -> Dataset:
     rng.shuffle(instances)
     return Dataset(instances=instances, feature_names=["x", "y"])
 
+
 def load_stratified_credit_sample(
-    xls_path: str = DEFAULT_CREDIT_XLS_PATH,
+    xls_path: str = CREDIT_CARD_XLS_PATH,
     n_samples: int = 300,
     seed: int = 42,
 ) -> Dataset:

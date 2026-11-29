@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 import tempfile
 import unittest
 from product import (
@@ -12,6 +11,7 @@ from product import (
     KNNClassifier,
     DecisionTreeClassifier,
 )
+from product.datasets import CREDIT_CARD_XLS_PATH
 from product.tests.synthetic_data import (
     generate_linear_clusters,
     generate_quadrant_clusters,
