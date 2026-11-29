@@ -1,5 +1,5 @@
-from typing import List, Tuple, Optional, Any
 import random
+from typing import List, Tuple, Optional, Any
 from .instance import Instance
 
 
@@ -40,12 +40,13 @@ class Dataset:
         return [inst.features[col_idx] for inst in self.instances]
 
     def shuffle(self, seed: Optional[int] = None) -> None:
-        if seed is not None:
-            random.seed(seed)
-        random.shuffle(self.instances)
+        rng = random.Random(seed)
+        rng.shuffle(self.instances)
 
     def split(self, ratio: float) -> Tuple["Dataset", "Dataset"]:
+        if not (0.0 < ratio < 1.0):
+            raise ValueError("ratio must be strictly between 0.0 and 1.0.")
         split_idx = int(len(self.instances) * ratio)
-        d1 = Dataset(self.instances[:split_idx], self.feature_names)
-        d2 = Dataset(self.instances[split_idx:], self.feature_names)
+        d1 = Dataset(self.instances[:split_idx], list(self.feature_names))
+        d2 = Dataset(self.instances[split_idx:], list(self.feature_names))
         return d1, d2

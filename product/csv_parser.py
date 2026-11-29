@@ -19,22 +19,20 @@ class CSVParser:
 
         with open(filepath, mode="r", encoding="utf-8") as file:
             reader = csv.reader(file)
-            
+
             if has_header:
                 headers = next(reader)
-                if target_col == -1:
-                    dataset.feature_names = headers[:-1]
-                else:
-                    dataset.feature_names = [h for i, h in enumerate(headers) if i != target_col]
+                resolved_target = target_col if target_col >= 0 else len(headers) + target_col
+                dataset.feature_names = [h for i, h in enumerate(headers) if i != resolved_target]
 
             for row in reader:
                 if not row or all(val.strip() == "" for val in row):
                     continue
 
-                raw_label = row[target_col] if target_col != -1 else row[-1]
-                raw_features = row[:target_col] if target_col == -1 else [val for i, val in enumerate(row) if i != target_col]
+                resolved_target = target_col if target_col >= 0 else len(row) + target_col
+                raw_label = row[resolved_target]
+                raw_features = [val for i, val in enumerate(row) if i != resolved_target]
 
-                # Convert features to float
                 parsed_features: List[float] = []
                 for val in raw_features:
                     val_str = val.strip()
@@ -43,7 +41,6 @@ class CSVParser:
                     else:
                         parsed_features.append(float(val_str))
 
-                # Parse label
                 label_str = raw_label.strip()
                 parsed_label: Any = categorical_map.get(label_str, label_str)
                 try:

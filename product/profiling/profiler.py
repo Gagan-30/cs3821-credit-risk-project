@@ -2,6 +2,8 @@ import os
 import time
 import tracemalloc
 from typing import Optional, Tuple, Dict, Any, List
+from product.dataset import Dataset
+from product.datasets import CREDIT_CARD_XLS_PATH
 from product.decision_tree import DecisionTreeClassifier, TreeNode
 from product.knn import KNNClassifier
 from product.preprocessors import ZScoreStandardizer
