@@ -12,11 +12,7 @@ from product.tests.synthetic_data import (
     generate_quadrant_clusters,
     load_stratified_credit_sample,
 )
-from pathlib import Path
 
-CREDIT_XLS_PATH = str(
-    Path(__file__).resolve().parents[1] / "datasets" / "default of credit card clients.xls"
-)
 def inspect_tree_structure(node: Optional[TreeNode]) -> Tuple[int, int, int]:
     """Returns (max_depth, total_nodes, leaf_nodes) of a fitted DecisionTree."""
     if node is None:
@@ -32,7 +28,7 @@ def inspect_tree_structure(node: Optional[TreeNode]) -> Tuple[int, int, int]:
         left_l + right_l,
     )
 
-def profile_decision_tree_recursion(dataset_label: str, ds) -> List[Dict[str, Any]]:
+def profile_decision_tree_recursion(dataset_label: str, ds: Dataset) -> List[Dict[str, Any]]:
     """Profiles Decision Tree recursion depth, node count, fit latency, and peak memory."""
     results: List[Dict[str, Any]] = []
 
@@ -64,7 +60,7 @@ def profile_decision_tree_recursion(dataset_label: str, ds) -> List[Dict[str, An
 
 def profile_knn_distance_scaling(
     dataset_label: str,
-    datasets_by_size: List[Tuple[int, Any]]
+    datasets_by_size: List[Tuple[int, Dataset]]
 ) -> List[Dict[str, Any]]:
     """Profiles k-NN pairwise distance latency and peak memory across dataset sizes."""
     results: List[Dict[str, Any]] = []
@@ -105,8 +101,8 @@ def profile_knn_distance_scaling(
 def run_all_profiles() -> None:
     print("=== 1. DECISION TREE RECURSION & IMPURITY PROFILING ===")
     dt_datasets = [("Synthetic_400x2", generate_quadrant_clusters(n_samples=400, seed=42))]
-    if os.path.exists(CREDIT_XLS_PATH):
-        dt_datasets.append(("CreditCard_250x23", load_stratified_credit_sample(CREDIT_XLS_PATH, n_samples=250, seed=42)))
+    if os.path.exists(CREDIT_CARD_XLS_PATH):
+        dt_datasets.append(("CreditCard_250x23", load_stratified_credit_sample(CREDIT_CARD_XLS_PATH, n_samples=250, seed=42)))
 
     header_dt = f"{'Dataset':<18} {'Criterion':<10} {'MaxDepth':<9} {'ActualDepth':<12} {'Nodes':<7} {'Leaves':<7} {'Fit (ms)':<10} {'Peak (KB)':<10}"
     print(header_dt)
@@ -125,11 +121,11 @@ def run_all_profiles() -> None:
             [(n, generate_linear_clusters(n_samples=n, n_features=10, seed=42)) for n in (100, 500, 1000)],
         )
     ]
-    if os.path.exists(CREDIT_XLS_PATH):
+    if os.path.exists(CREDIT_CARD_XLS_PATH):
         knn_groups.append(
             (
                 "CreditCard_23D",
-                [(n, load_stratified_credit_sample(CREDIT_XLS_PATH, n_samples=n, seed=42)) for n in (100, 500, 1000)],
+                [(n, load_stratified_credit_sample(CREDIT_CARD_XLS_PATH, n_samples=n, seed=42)) for n in (100, 500, 1000)],
             )
         )
 

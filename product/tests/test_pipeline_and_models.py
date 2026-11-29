@@ -19,9 +19,6 @@ from product.tests.synthetic_data import (
     load_stratified_credit_sample,
 )
 
-CREDIT_XLS_PATH = str(
-    Path(__file__).resolve().parents[1] / "datasets" / "default of credit card clients.xls"
-)
 class TestDataPipeline(unittest.TestCase):
     """Verifies Instance, Dataset, CSVParser, XLSParser, and leakage-free preprocessors."""
 
@@ -54,9 +51,9 @@ class TestDataPipeline(unittest.TestCase):
         finally:
             os.remove(tmp_path)
 
-    @unittest.skipUnless(os.path.exists(CREDIT_XLS_PATH), "Credit card .xls file not present")
+    @unittest.skipUnless(os.path.exists(CREDIT_CARD_XLS_PATH), "Credit card .xls file not present")
     def test_xls_parser_credit_card_dataset(self):
-        ds = XLSParser.load_credit_card_default(CREDIT_XLS_PATH, clean_categories=True, rename_pay0=True)
+        ds = XLSParser.load_credit_card_default(CREDIT_CARD_XLS_PATH, clean_categories=True, rename_pay0=True)
         self.assertEqual(len(ds), 30000)
         self.assertEqual(ds.num_features, 23)
         self.assertEqual(ds.feature_names[0], "LIMIT_BAL")
@@ -136,9 +133,9 @@ class TestKNNClassifier(unittest.TestCase):
         knn_prior.fit(train)
         self.assertEqual(knn_prior.predict_instance(query), 0)
 
-    @unittest.skipUnless(os.path.exists(CREDIT_XLS_PATH), "Credit card .xls file not present")
+    @unittest.skipUnless(os.path.exists(CREDIT_CARD_XLS_PATH), "Credit card .xls file not present")
     def test_credit_card_toy_pipeline_knn(self):
-        ds = load_stratified_credit_sample(CREDIT_XLS_PATH, n_samples=150, seed=42)
+        ds = load_stratified_credit_sample(CREDIT_CARD_XLS_PATH, n_samples=150, seed=42)
         train_raw, test_raw = ds.split(0.8)
 
         scaler = ZScoreStandardizer()
@@ -177,9 +174,9 @@ class TestDecisionTreeClassifier(unittest.TestCase):
         self.assertTrue(dt_shallow.root.left.is_leaf)
         self.assertTrue(dt_shallow.root.right.is_leaf)
 
-    @unittest.skipUnless(os.path.exists(CREDIT_XLS_PATH), "Credit card .xls file not present")
+    @unittest.skipUnless(os.path.exists(CREDIT_CARD_XLS_PATH), "Credit card .xls file not present")
     def test_credit_card_toy_pipeline_decision_tree(self):
-        ds = load_stratified_credit_sample(CREDIT_XLS_PATH, n_samples=150, seed=42)
+        ds = load_stratified_credit_sample(CREDIT_CARD_XLS_PATH, n_samples=150, seed=42)
         train, test = ds.split(0.8)
 
         for criterion in ("gini", "entropy"):
