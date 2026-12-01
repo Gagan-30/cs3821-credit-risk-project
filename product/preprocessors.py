@@ -10,6 +10,7 @@ class BasePreprocessor(ABC):
 
     def __init__(self):
         self.is_fitted: bool = False
+        self.n_features_: int = 0
 
     @abstractmethod
     def fit(self, dataset: Dataset) -> None:
@@ -22,6 +23,14 @@ class BasePreprocessor(ABC):
     def fit_transform(self, dataset: Dataset) -> Dataset:
         self.fit(dataset)
         return self.transform(dataset)
+
+    def _validate_transform_dataset(self, dataset: Dataset) -> None:
+        if not self.is_fitted:
+            raise RuntimeError("Preprocessor must be fitted before calling transform().")
+        if len(dataset) > 0 and dataset.num_features != self.n_features_:
+            raise ValueError(
+                f"Feature count mismatch: fitted on {self.n_features_} features, got {dataset.num_features}."
+            )
 
 
 class MinMaxScaler(BasePreprocessor):
@@ -37,6 +46,7 @@ class MinMaxScaler(BasePreprocessor):
             raise ValueError("Cannot fit on an empty Dataset.")
 
         num_features = dataset.num_features
+        self.n_features_ = num_features
         self.mins = [float("inf")] * num_features
         self.maxs = [float("-inf")] * num_features
 
@@ -50,17 +60,16 @@ class MinMaxScaler(BasePreprocessor):
         self.is_fitted = True
 
     def transform(self, dataset: Dataset) -> Dataset:
-        if not self.is_fitted:
-            raise RuntimeError("Preprocessor must be fitted before calling transform().")
+        self._validate_transform_dataset(dataset)
 
-        scaled_dataset = Dataset(feature_names=dataset.feature_names)
+        scaled_dataset = Dataset(feature_names=list(dataset.feature_names))
+        ranges = [self.maxs[i] - self.mins[i] for i in range(self.n_features_)]
         for inst in dataset:
-            scaled_feats = []
-            for i, val in enumerate(inst.features):
-                denom = self.maxs[i] - self.mins[i]
-                scaled_val = (val - self.mins[i]) / denom if denom != 0 else 0.0
-                scaled_feats.append(scaled_val)
-            scaled_dataset.add(Instance(features=scaled_feats, label=inst.label, meta=inst.meta))
+            scaled_feats = [
+                (val - self.mins[i]) / ranges[i] if ranges[i] != 0.0 else 0.0
+                for i, val in enumerate(inst.features)
+            ]
+            scaled_dataset.add(Instance(features=scaled_feats, label=inst.label, meta=dict(inst.meta)))
 
         return scaled_dataset
 
@@ -79,34 +88,32 @@ class ZScoreStandardizer(BasePreprocessor):
 
         num_instances = len(dataset)
         num_features = dataset.num_features
+        self.n_features_ = num_features
 
-        # Calculate means
         sums = [0.0] * num_features
         for inst in dataset:
             for i, val in enumerate(inst.features):
                 sums[i] += val
         self.means = [s / num_instances for s in sums]
 
-        # Calculate standard deviations
         var_sums = [0.0] * num_features
         for inst in dataset:
             for i, val in enumerate(inst.features):
-                var_sums[i] += (val - self.means[i]) ** 2
-        
+                diff = val - self.means[i]
+                var_sums[i] += diff * diff
+
         self.stds = [math.sqrt(v / num_instances) for v in var_sums]
         self.is_fitted = True
 
     def transform(self, dataset: Dataset) -> Dataset:
-        if not self.is_fitted:
-            raise RuntimeError("Preprocessor must be fitted before calling transform().")
+        self._validate_transform_dataset(dataset)
 
-        scaled_dataset = Dataset(feature_names=dataset.feature_names)
+        scaled_dataset = Dataset(feature_names=list(dataset.feature_names))
         for inst in dataset:
-            scaled_feats = []
-            for i, val in enumerate(inst.features):
-                std = self.stds[i]
-                scaled_val = (val - self.means[i]) / std if std != 0 else 0.0
-                scaled_feats.append(scaled_val)
-            scaled_dataset.add(Instance(features=scaled_feats, label=inst.label, meta=inst.meta))
+            scaled_feats = [
+                (val - self.means[i]) / self.stds[i] if self.stds[i] != 0.0 else 0.0
+                for i, val in enumerate(inst.features)
+            ]
+            scaled_dataset.add(Instance(features=scaled_feats, label=inst.label, meta=dict(inst.meta)))
 
         return scaled_dataset

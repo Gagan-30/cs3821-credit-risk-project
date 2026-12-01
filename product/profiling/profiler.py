@@ -1,7 +1,13 @@
 import os
+import sys
 import time
 import tracemalloc
+from pathlib import Path
 from typing import Optional, Tuple, Dict, Any, List
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from product.dataset import Dataset
 from product.datasets import CREDIT_CARD_XLS_PATH
 from product.decision_tree import DecisionTreeClassifier, TreeNode
@@ -12,6 +18,7 @@ from product.tests.synthetic_data import (
     generate_quadrant_clusters,
     load_stratified_credit_sample,
 )
+
 
 def inspect_tree_structure(node: Optional[TreeNode]) -> Tuple[int, int, int]:
     """Returns (max_depth, total_nodes, leaf_nodes) of a fitted DecisionTree."""
@@ -28,19 +35,23 @@ def inspect_tree_structure(node: Optional[TreeNode]) -> Tuple[int, int, int]:
         left_l + right_l,
     )
 
+
 def profile_decision_tree_recursion(dataset_label: str, ds: Dataset) -> List[Dict[str, Any]]:
-    """Profiles Decision Tree recursion depth, node count, fit latency, and peak memory."""
+    """Profiles Decision Tree recursion depth, node count, uninflated fit latency, and peak memory."""
     results: List[Dict[str, Any]] = []
 
     for criterion in ("gini", "entropy"):
         for max_depth in (1, 2, 4, None):
-            tracemalloc.start()
-            t0 = time.perf_counter_ns()
-
+            # Clean wall-clock latency without tracemalloc overhead
             dt = DecisionTreeClassifier(criterion=criterion, max_depth=max_depth)
+            t0 = time.perf_counter_ns()
             dt.fit(ds)
-
             elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
+
+            # Separate peak memory measurement
+            dt_mem = DecisionTreeClassifier(criterion=criterion, max_depth=max_depth)
+            tracemalloc.start()
+            dt_mem.fit(ds)
             _, peak_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
 
@@ -58,11 +69,12 @@ def profile_decision_tree_recursion(dataset_label: str, ds: Dataset) -> List[Dic
 
     return results
 
+
 def profile_knn_distance_scaling(
     dataset_label: str,
     datasets_by_size: List[Tuple[int, Dataset]]
 ) -> List[Dict[str, Any]]:
-    """Profiles k-NN pairwise distance latency and peak memory across dataset sizes."""
+    """Profiles k-NN pairwise distance uninflated latency and peak memory across dataset sizes."""
     results: List[Dict[str, Any]] = []
 
     for n_samples, ds in datasets_by_size:
@@ -75,12 +87,12 @@ def profile_knn_distance_scaling(
             knn = KNNClassifier(k=5, metric=metric)
             knn.fit(train_ds)
 
-            tracemalloc.start()
             t0 = time.perf_counter_ns()
-
             _ = knn.predict(test_ds)
-
             elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
+
+            tracemalloc.start()
+            _ = knn.predict(test_ds)
             _, peak_bytes = tracemalloc.get_traced_memory()
             tracemalloc.stop()
 
@@ -98,6 +110,7 @@ def profile_knn_distance_scaling(
 
     return results
 
+
 def run_all_profiles() -> None:
     print("=== 1. DECISION TREE RECURSION & IMPURITY PROFILING ===")
     dt_datasets = [("Synthetic_400x2", generate_quadrant_clusters(n_samples=400, seed=42))]
@@ -114,7 +127,7 @@ def run_all_profiles() -> None:
                 f"{r['total_nodes']:<7} {r['leaf_nodes']:<7} {r['fit_ms']:<10} {r['peak_kb']:<10}"
             )
 
-    print("\n=== 2. k-NN PAIRWISE DISTANCE & MEMORY PROFILING ===")
+    print("=== 2. k-NN PAIRWISE DISTANCE & MEMORY PROFILING ===")
     knn_groups = [
         (
             "Synthetic_10D",
@@ -138,6 +151,7 @@ def run_all_profiles() -> None:
                 f"{r['dataset']:<16} {r['n_train']:<9} {r['n_test']:<8} {r['metric']:<11} "
                 f"{r['total_ms']:<12} {r['per_query_us']:<16} {r['peak_kb']:<10}"
             )
+
 
 if __name__ == "__main__":
     run_all_profiles()
