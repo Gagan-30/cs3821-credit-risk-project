@@ -43,8 +43,8 @@ class TreeNode:
 class DecisionTreeClassifier(Classifier):
     """
     Optimized pure-Python recursive Decision Tree Classifier supporting continuous features,
-    Information Gain (Shannon Entropy), and Gini Impurity heuristics via O(N log N) sorted
-    feature scans and running class-count updates.
+    Information Gain (Shannon Entropy), Gini Impurity heuristics, and Laplace probability
+    smoothing via O(N log N) sorted feature scans and running class-count updates.
     """
 
     def __init__(
@@ -52,7 +52,9 @@ class DecisionTreeClassifier(Classifier):
         criterion: str = "gini",
         max_depth: Optional[int] = None,
         min_samples_split: int = 2,
+        min_samples_leaf: int = 1,
         min_impurity_decrease: float = 1e-7,
+        laplace_smoothing: float = 0.0,
     ):
         super().__init__()
         if criterion not in ("gini", "entropy"):
@@ -61,13 +63,20 @@ class DecisionTreeClassifier(Classifier):
             raise ValueError("max_depth must be at least 1 or None.")
         if min_samples_split < 2:
             raise ValueError("min_samples_split must be at least 2.")
+        if min_samples_leaf < 1:
+            raise ValueError("min_samples_leaf must be at least 1.")
+        if laplace_smoothing < 0.0:
+            raise ValueError("laplace_smoothing must be non-negative.")
 
         self.criterion: str = criterion
         self.max_depth: Optional[int] = max_depth
         self.min_samples_split: int = min_samples_split
+        self.min_samples_leaf: int = min_samples_leaf
         self.min_impurity_decrease: float = min_impurity_decrease
+        self.laplace_smoothing: float = float(laplace_smoothing)
         self.root: Optional[TreeNode] = None
         self.classes: List[Any] = []
+        self.n_features_: int = 0
         self._class_to_idx: Dict[Any, int] = {}
 
     def fit(self, train_data: Dataset) -> None:
@@ -75,12 +84,22 @@ class DecisionTreeClassifier(Classifier):
         if len(train_data) == 0:
             raise ValueError("Cannot fit on an empty Dataset.")
 
+        self.n_features_ = train_data.num_features
         self.classes = sorted(set(train_data.get_labels()))
         self._class_to_idx = {cls: idx for idx, cls in enumerate(self.classes)}
         class_to_idx = self._class_to_idx
         records = [(tuple(inst.features), class_to_idx[inst.label]) for inst in train_data.instances]
         self.root = self._build_tree(records, depth=0)
         self.is_fitted = True
+
+    def _smoothed_probabilities(self, counts: List[int], total: int) -> List[float]:
+        """Computes Laplace-smoothed class probabilities (c + alpha) / (N + alpha * K)."""
+        n_classes = len(self.classes)
+        if total <= 0:
+            return [1.0 / n_classes] * n_classes
+        alpha = self.laplace_smoothing
+        denom = total + alpha * n_classes
+        return [(c + alpha) / denom for c in counts]
 
     def _impurity_from_counts(self, counts: List[int], total: int) -> float:
         """Calculates node impurity from integer class counts in O(K)."""
@@ -121,7 +140,7 @@ class DecisionTreeClassifier(Classifier):
         return self._impurity_from_counts(counts, n)
 
     def _calc_probabilities(self, instances: List[Instance]) -> List[float]:
-        """Calculates class probability distribution for a subset of instances."""
+        """Calculates Laplace-smoothed class probability distribution for a subset of instances."""
         n = len(instances)
         n_classes = len(self.classes)
         if n == 0:
@@ -130,8 +149,7 @@ class DecisionTreeClassifier(Classifier):
         idx_map = self._class_to_idx
         for inst in instances:
             counts[idx_map[inst.label]] += 1
-        inv_n = 1.0 / n
-        return [c * inv_n for c in counts]
+        return self._smoothed_probabilities(counts, n)
 
     def _get_majority_label(self, instances: List[Instance]) -> Any:
         """Determines majority label with deterministic fallback ordering."""
@@ -152,7 +170,7 @@ class DecisionTreeClassifier(Classifier):
             class_counts[cls_idx] += 1
 
         inv_n = 1.0 / num_samples
-        probs = [c * inv_n for c in class_counts]
+        probs = self._smoothed_probabilities(class_counts, num_samples)
         best_cls_idx = 0
         best_cls_count = class_counts[0]
         for idx in range(1, n_classes):
@@ -165,6 +183,7 @@ class DecisionTreeClassifier(Classifier):
         if (
             current_impurity == 0.0
             or num_samples < self.min_samples_split
+            or num_samples < 2 * self.min_samples_leaf
             or (self.max_depth is not None and depth >= self.max_depth)
         ):
             return TreeNode(is_leaf=True, prediction=maj_label, probabilities=probs)
@@ -176,6 +195,7 @@ class DecisionTreeClassifier(Classifier):
         is_entropy = self.criterion == "entropy"
         log2_fn = math.log2
         last_idx = num_samples - 1
+        min_leaf = self.min_samples_leaf
 
         for feat_idx in range(num_features):
             paired = [(feats[feat_idx], cls_idx) for feats, cls_idx in records]
@@ -195,6 +215,9 @@ class DecisionTreeClassifier(Classifier):
                 right_counts[cls_i] -= 1
                 n_left += 1
                 n_right -= 1
+
+                if n_left < min_leaf or n_right < min_leaf:
+                    continue
 
                 val_next = paired[i + 1][0]
                 if val_i == val_next:
@@ -262,9 +285,16 @@ class DecisionTreeClassifier(Classifier):
             right=right_child,
         )
 
+    def _validate_query(self, features: List[float]) -> None:
+        if len(features) != self.n_features_:
+            raise ValueError(
+                f"Feature count mismatch: fitted on {self.n_features_} features, got {len(features)}."
+            )
+
     def _traverse(self, node: TreeNode, instance: Instance) -> TreeNode:
         """Iteratively traverses the tree to locate the leaf node for an Instance."""
         feats = instance.features
+        self._validate_query(feats)
         curr = node
         while not curr.is_leaf:
             curr = curr.left if feats[curr.feature_idx] <= curr.threshold else curr.right
@@ -287,10 +317,15 @@ class DecisionTreeClassifier(Classifier):
         if not self.is_fitted or self.root is None:
             raise RuntimeError("Classifier must be fitted before calling predict().")
         root = self.root
+        n_feats = self.n_features_
         preds: List[Any] = []
         append = preds.append
         for inst in test_data.instances:
             feats = inst.features
+            if len(feats) != n_feats:
+                raise ValueError(
+                    f"Feature count mismatch: fitted on {n_feats} features, got {len(feats)}."
+                )
             curr = root
             while not curr.is_leaf:
                 curr = curr.left if feats[curr.feature_idx] <= curr.threshold else curr.right
@@ -302,10 +337,15 @@ class DecisionTreeClassifier(Classifier):
         if not self.is_fitted or self.root is None:
             raise RuntimeError("Classifier must be fitted before calling predict_proba().")
         root = self.root
+        n_feats = self.n_features_
         probas: List[List[float]] = []
         append = probas.append
         for inst in test_data.instances:
             feats = inst.features
+            if len(feats) != n_feats:
+                raise ValueError(
+                    f"Feature count mismatch: fitted on {n_feats} features, got {len(feats)}."
+                )
             curr = root
             while not curr.is_leaf:
                 curr = curr.left if feats[curr.feature_idx] <= curr.threshold else curr.right
@@ -317,12 +357,17 @@ class DecisionTreeClassifier(Classifier):
         if not self.is_fitted or self.root is None:
             raise RuntimeError("Classifier must be fitted before calling predict_and_proba().")
         root = self.root
+        n_feats = self.n_features_
         preds: List[Any] = []
         probas: List[List[float]] = []
         append_pred = preds.append
         append_prob = probas.append
         for inst in test_data.instances:
             feats = inst.features
+            if len(feats) != n_feats:
+                raise ValueError(
+                    f"Feature count mismatch: fitted on {n_feats} features, got {len(feats)}."
+                )
             curr = root
             while not curr.is_leaf:
                 curr = curr.left if feats[curr.feature_idx] <= curr.threshold else curr.right
