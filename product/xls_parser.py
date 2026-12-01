@@ -1,4 +1,5 @@
 import csv
+import math
 from typing import Optional, List, Any
 from .dataset import Dataset
 from .instance import Instance
@@ -9,6 +10,14 @@ class XLSParser:
     Parses .xls Excel files into native Dataset objects without external ML dependencies.
     Uses xlrd directly (with pandas fallback if available) and supports optional CSV caching.
     """
+
+    @staticmethod
+    def _is_blank_cell(val: Any) -> bool:
+        if val is None or val == "":
+            return True
+        if isinstance(val, float) and math.isnan(val):
+            return True
+        return isinstance(val, str) and val.strip() == ""
 
     @staticmethod
     def _read_sheet_rows(filepath: str, sheet_name: Optional[str] = None) -> List[List[Any]]:
@@ -39,6 +48,9 @@ class XLSParser:
           - Row 1: Column names ('ID', 'LIMIT_BAL', ..., 'default payment next month')
           - Rows 2..30001: 30,000 client instances (ID + 23 features + binary default target)
         """
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be at least 1 when provided.")
+
         rows = XLSParser._read_sheet_rows(filepath, sheet_name=sheet_name)
         if len(rows) < 3:
             raise ValueError(f"Expected at least 3 rows in '{filepath}', found {len(rows)}.")
@@ -56,7 +68,7 @@ class XLSParser:
         data_rows = rows[2:] if limit is None else rows[2 : 2 + limit]
 
         for row in data_rows:
-            if not row or row[0] == "" or row[0] is None:
+            if not row or XLSParser._is_blank_cell(row[0]):
                 continue
 
             record_id = int(float(row[0]))
@@ -72,6 +84,9 @@ class XLSParser:
                     features[mar_idx] = 3.0
 
             dataset.add(Instance(features=features, label=label, meta={"id": record_id}))
+
+        if len(dataset) == 0:
+            raise ValueError(f"No valid data rows found in '{filepath}'.")
 
         return dataset
 
