@@ -456,3 +456,166 @@ class BenchmarkRunner:
         best_thresh, _ = self.tuner.find_optimal_threshold(oof_true, oof_scores)
         suite_plan.oof_threshold_cache[cache_lookup_key] = best_thresh
         return best_thresh
+
+    def evaluate_model(
+        self,
+        spec: ModelSpec,
+        _suite_plan: Optional[_SuiteExecutionPlan] = None,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        """Evaluates a single ModelSpec across all stratified folds (both untuned and threshold-tuned)."""
+        fold_records: List[Dict[str, Any]] = []
+        max_k_lookup = _suite_plan.max_k_by_scaler_metric if _suite_plan is not None else None
+
+        for fold_idx, (train_raw, val_raw) in enumerate(self.folds, start=1):
+            outer_cache = (
+                _suite_plan.outer_caches.setdefault(fold_idx, _SplitExecutionCache())
+                if _suite_plan is not None
+                else None
+            )
+
+            opt_thresh = self._compute_oof_threshold(
+                spec=spec,
+                fold_idx=fold_idx,
+                train_raw=train_raw,
+                suite_plan=_suite_plan,
+            )
+
+            train_ds, val_ds = self._get_preprocessed_pair(
+                spec=spec,
+                train_raw=train_raw,
+                val_raw=val_raw,
+                split_cache=outer_cache,
+            )
+
+            clf, y_pred, probas, fit_ms, predict_ms = self._fit_and_predict_cached(
+                spec=spec,
+                train_ds=train_ds,
+                val_ds=val_ds,
+                split_cache=outer_cache,
+                max_k_lookup=max_k_lookup,
+            )
+
+            if _suite_plan is not None:
+                if spec.name not in _suite_plan.peak_kb_cache:
+                    _suite_plan.peak_kb_cache[spec.name] = self._measure_peak_kb_once(
+                        spec, train_ds, val_ds
+                    )
+                peak_kb = _suite_plan.peak_kb_cache[spec.name]
+            else:
+                peak_kb = self._measure_peak_kb_once(spec, train_ds, val_ds)
+
+            pos_idx = (
+                clf.classes.index(self.positive_label)
+                if hasattr(clf, "classes") and self.positive_label in clf.classes
+                else 1
+            )
+            y_scores = [row[pos_idx] for row in probas]
+            y_true = val_ds.get_labels()
+
+            base_metrics = ClassificationMetrics.evaluate(
+                y_true=y_true,
+                y_pred=y_pred,
+                y_scores=y_scores,
+                positive_label=self.positive_label,
+                cost_fp=self.cost_fp,
+                cost_fn=self.cost_fn,
+            )
+
+            y_pred_tuned = ClassificationMetrics.apply_threshold(
+                y_scores=y_scores,
+                threshold=opt_thresh,
+                positive_label=self.positive_label,
+                negative_label=self.negative_label,
+            )
+            tuned_metrics = ClassificationMetrics.evaluate(
+                y_true=y_true,
+                y_pred=y_pred_tuned,
+                y_scores=y_scores,
+                positive_label=self.positive_label,
+                cost_fp=self.cost_fp,
+                cost_fn=self.cost_fn,
+            )
+
+            per_query_us = (predict_ms * 1000.0) / len(val_ds) if len(val_ds) > 0 else 0.0
+
+            fold_record: Dict[str, Any] = {
+                "dataset": self.dataset_name,
+                "model": spec.name,
+                "family": spec.family,
+                "group": spec.group,
+                "scaler": spec.scaler,
+                "fold": fold_idx,
+                "n_train": len(train_ds),
+                "n_val": len(val_ds),
+                **base_metrics,
+                "optimal_threshold": round(opt_thresh, 6),
+                "tuned_tp": tuned_metrics["tp"],
+                "tuned_fp": tuned_metrics["fp"],
+                "tuned_tn": tuned_metrics["tn"],
+                "tuned_fn": tuned_metrics["fn"],
+                "tuned_accuracy": tuned_metrics["accuracy"],
+                "tuned_balanced_accuracy": tuned_metrics["balanced_accuracy"],
+                "tuned_precision": tuned_metrics["precision"],
+                "tuned_recall": tuned_metrics["recall"],
+                "tuned_specificity": tuned_metrics["specificity"],
+                "tuned_f1": tuned_metrics["f1"],
+                "tuned_total_cost": tuned_metrics["total_cost"],
+                "tuned_mean_cost": tuned_metrics["mean_cost"],
+                "fit_ms": round(fit_ms, 4),
+                "predict_ms": round(predict_ms, 4),
+                "per_query_us": round(per_query_us, 2),
+                "peak_kb": round(peak_kb, 2),
+            }
+            fold_records.append(fold_record)
+
+        metric_keys = [
+            "accuracy",
+            "balanced_accuracy",
+            "precision",
+            "recall",
+            "specificity",
+            "f1",
+            "roc_auc",
+            "mean_cost",
+            "total_cost",
+            "optimal_threshold",
+            "tuned_accuracy",
+            "tuned_balanced_accuracy",
+            "tuned_precision",
+            "tuned_recall",
+            "tuned_specificity",
+            "tuned_f1",
+            "tuned_mean_cost",
+            "tuned_total_cost",
+            "fit_ms",
+            "predict_ms",
+            "per_query_us",
+            "peak_kb",
+        ]
+
+        summary: Dict[str, Any] = {
+            "dataset": self.dataset_name,
+            "model": spec.name,
+            "family": spec.family,
+            "group": spec.group,
+            "scaler": spec.scaler,
+            "n_splits": self.n_splits,
+            "seed": self.seed,
+            "cost_fp": self.cost_fp,
+            "cost_fn": self.cost_fn,
+            "total_tp": sum(r["tp"] for r in fold_records),
+            "total_fp": sum(r["fp"] for r in fold_records),
+            "total_tn": sum(r["tn"] for r in fold_records),
+            "total_fn": sum(r["fn"] for r in fold_records),
+            "tuned_total_tp": sum(r["tuned_tp"] for r in fold_records),
+            "tuned_total_fp": sum(r["tuned_fp"] for r in fold_records),
+            "tuned_total_tn": sum(r["tuned_tn"] for r in fold_records),
+            "tuned_total_fn": sum(r["tuned_fn"] for r in fold_records),
+        }
+
+        for key in metric_keys:
+            vals = [float(r[key]) for r in fold_records]
+            summary[f"{key}_mean"] = round(statistics.mean(vals), 6)
+            summary[f"{key}_std"] = round(statistics.stdev(vals), 6) if len(vals) > 1 else 0.0
+
+        return summary, fold_records
