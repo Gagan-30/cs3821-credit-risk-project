@@ -619,3 +619,84 @@ class BenchmarkRunner:
             summary[f"{key}_std"] = round(statistics.stdev(vals), 6) if len(vals) > 1 else 0.0
 
         return summary, fold_records
+
+    def run_suite(
+        self,
+        specs: Optional[Sequence[ModelSpec]] = None,
+        verbose: bool = True,
+    ) -> Dict[str, Any]:
+        """Executes a full benchmark suite and returns structured results."""
+        model_specs = list(specs) if specs is not None else build_default_model_suite()
+        suite_plan = self._build_suite_plan(model_specs)
+        summaries: List[Dict[str, Any]] = []
+        all_folds: List[Dict[str, Any]] = []
+
+        labels = self.dataset.get_labels()
+        n_total = len(self.dataset)
+        n_pos = sum(1 for y in labels if y == self.positive_label)
+        n_neg = n_total - n_pos
+
+        if verbose:
+            print(f"=== BENCHMARK RUN: {self.dataset_name} ===")
+            print(
+                f"Instances: {n_total} | Features: {self.dataset.num_features} | "
+                f"Default (1): {n_pos} ({n_pos / n_total:.2%}) | Non-Default (0): {n_neg} ({n_neg / n_total:.2%})"
+            )
+            print(
+                f"Validation: Stratified {self.n_splits}-Fold CV (seed={self.seed}) | "
+                f"Cost Matrix: C_FP={self.cost_fp}, C_FN={self.cost_fn} | "
+                f"Bayes Cutoff: {self.tuner.bayes_optimal_threshold:.4f}\n"
+            )
+            header = (
+                f"{'Model':<62} {'BalAcc':>7} {'AUC':>7} {'BaseCost':>9} "
+                f"{'OptThr':>7} {'TunedCost':>9} {'TunedRec':>8} {'Fit(ms)':>8} {'Pred(ms)':>9}"
+            )
+            print(header)
+            print("-" * len(header))
+
+        for spec in model_specs:
+            summary, fold_records = self.evaluate_model(spec, _suite_plan=suite_plan)
+            summaries.append(summary)
+            all_folds.extend(fold_records)
+
+            if verbose:
+                print(
+                    f"{summary['model']:<62} "
+                    f"{summary['balanced_accuracy_mean']:>7.4f} "
+                    f"{summary['roc_auc_mean']:>7.4f} "
+                    f"{summary['mean_cost_mean']:>9.4f} "
+                    f"{summary['optimal_threshold_mean']:>7.4f} "
+                    f"{summary['tuned_mean_cost_mean']:>9.4f} "
+                    f"{summary['tuned_recall_mean']:>8.4f} "
+                    f"{summary['fit_ms_mean']:>8.2f} "
+                    f"{summary['predict_ms_mean']:>9.2f}"
+                )
+
+        return {
+            "metadata": {
+                "dataset": self.dataset_name,
+                "n_instances": n_total,
+                "n_features": self.dataset.num_features,
+                "n_default": n_pos,
+                "n_non_default": n_neg,
+                "default_rate": round(n_pos / n_total, 6) if n_total else 0.0,
+                "n_splits": self.n_splits,
+                "seed": self.seed,
+                "cost_fp": self.cost_fp,
+                "cost_fn": self.cost_fn,
+                "bayes_threshold": round(self.tuner.bayes_optimal_threshold, 6),
+                "tune_thresholds": self.tune_thresholds,
+                "inner_splits": self.inner_splits,
+            },
+            "summaries": summaries,
+            "folds": all_folds,
+        }
+
+    @staticmethod
+    def export_results(
+        results: Dict[str, Any],
+        output_dir: str,
+        prefix: str = "tuned_benchmark",
+    ) -> Dict[str, str]:
+        """Delegates benchmark artifact persistence to ResultExporter."""
+        return ResultExporter.export(results=results, output_dir=output_dir, prefix=prefix)
