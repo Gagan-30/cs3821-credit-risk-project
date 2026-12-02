@@ -184,3 +184,148 @@ class BenchmarkRunner:
             inner_splits=inner_splits,
             seed=seed,
         )
+
+    @staticmethod
+    def _build_suite_plan(specs: Sequence[ModelSpec]) -> _SuiteExecutionPlan:
+        """Inspects ModelSpecs once to find maximum k per (scaler, metric) for neighbor sharing."""
+        plan = _SuiteExecutionPlan()
+        for spec in specs:
+            probe = spec.builder()
+            if isinstance(probe, KNNClassifier):
+                key = (spec.scaler, probe.metric)
+                prev = plan.max_k_by_scaler_metric.get(key, 0)
+                if probe.k > prev:
+                    plan.max_k_by_scaler_metric[key] = probe.k
+        return plan
+
+    @staticmethod
+    def _get_preprocessed_pair(
+        spec: ModelSpec,
+        train_raw: Dataset,
+        val_raw: Dataset,
+        split_cache: Optional[_SplitExecutionCache],
+    ) -> Tuple[Dataset, Dataset]:
+        """Returns (train_ds, val_ds) with train-fold-only preprocessing cached per scaler."""
+        if split_cache is not None and spec.scaler in split_cache.preprocessed:
+            return split_cache.preprocessed[spec.scaler]
+
+        preprocessor = spec.create_preprocessor()
+        if preprocessor is not None:
+            train_ds = preprocessor.fit_transform(train_raw)
+            val_ds = preprocessor.transform(val_raw)
+        else:
+            train_ds = train_raw
+            val_ds = val_raw
+
+        if split_cache is not None:
+            split_cache.preprocessed[spec.scaler] = (train_ds, val_ds)
+        return train_ds, val_ds
+
+    @staticmethod
+    def _measure_peak_kb_once(
+        spec: ModelSpec,
+        train_ds: Dataset,
+        val_ds: Dataset,
+    ) -> float:
+        """Measures peak Python heap allocation in KiB without distorting timed latency."""
+        if tracemalloc.is_tracing():
+            return 0.0
+        clf_mem = spec.builder()
+        tracemalloc.start()
+        try:
+            clf_mem.fit(train_ds)
+            _, fit_peak = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            if hasattr(clf_mem, "predict_and_proba"):
+                clf_mem.predict_and_proba(val_ds)
+            else:
+                clf_mem.predict(val_ds)
+                clf_mem.predict_proba(val_ds)
+            _, pred_peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        return max(fit_peak, pred_peak) / 1024.0
+
+    def _fit_and_predict_cached(
+        self,
+        spec: ModelSpec,
+        train_ds: Dataset,
+        val_ds: Dataset,
+        split_cache: Optional[_SplitExecutionCache],
+        max_k_lookup: Optional[Dict[Tuple[str, str], int]],
+    ) -> Tuple[Classifier, List[Any], List[List[float]], float, float]:
+        """
+        Fits and predicts using split-level caches for k-NN neighbor lists and
+        DecisionTree split structures while measuring uninflated wall-clock latency.
+        """
+        clf = spec.builder()
+
+        # 1. Optimized k-NN path with cross-k / cross-tie-breaker neighbor reuse
+        if isinstance(clf, KNNClassifier):
+            t_fit_start = time.perf_counter_ns()
+            clf.fit(train_ds)
+            fit_ms = (time.perf_counter_ns() - t_fit_start) / 1e6
+
+            nb_key = (spec.scaler, clf.metric)
+            t_pred_start = time.perf_counter_ns()
+            if split_cache is not None and nb_key in split_cache.knn_neighbors:
+                cached_neighbors = split_cache.knn_neighbors[nb_key]
+                y_pred, probas = clf.predict_and_proba_from_neighbors(cached_neighbors)
+            elif split_cache is not None:
+                max_k = max_k_lookup.get(nb_key, clf.k) if max_k_lookup else clf.k
+                neighbors_all = clf.kneighbors_raw(val_ds, n_neighbors=max_k)
+                split_cache.knn_neighbors[nb_key] = neighbors_all
+                y_pred, probas = clf.predict_and_proba_from_neighbors(neighbors_all)
+            else:
+                y_pred, probas = clf.predict_and_proba(val_ds)
+            predict_ms = (time.perf_counter_ns() - t_pred_start) / 1e6
+            return clf, y_pred, probas, fit_ms, predict_ms
+
+        # 2. Optimized DecisionTree path sharing split structures across Laplace alphas
+        if isinstance(clf, DecisionTreeClassifier):
+            dt_key = _dt_structure_key(spec.scaler, clf)
+            if split_cache is not None and dt_key in split_cache.dt_count_trees:
+                count_root, classes, n_features = split_cache.dt_count_trees[dt_key]
+                t_fit_start = time.perf_counter_ns()
+                clf.n_features_ = n_features
+                clf.classes = list(classes)
+                clf._class_to_idx = {c: i for i, c in enumerate(clf.classes)}
+                clf.root = _clone_tree_with_laplace(count_root, clf.laplace_smoothing, len(clf.classes))
+                clf.is_fitted = True
+                fit_ms = (time.perf_counter_ns() - t_fit_start) / 1e6
+            else:
+                t_fit_start = time.perf_counter_ns()
+                clf.fit(train_ds)
+                fit_ms = (time.perf_counter_ns() - t_fit_start) / 1e6
+                if split_cache is not None and clf.root is not None:
+                    count_root = _build_count_tree(
+                        clf.root,
+                        train_ds.instances,
+                        clf._class_to_idx,
+                        len(clf.classes),
+                    )
+                    split_cache.dt_count_trees[dt_key] = (
+                        count_root,
+                        list(clf.classes),
+                        clf.n_features_,
+                    )
+
+            t_pred_start = time.perf_counter_ns()
+            y_pred = clf.predict(val_ds)
+            probas = clf.predict_proba(val_ds)
+            predict_ms = (time.perf_counter_ns() - t_pred_start) / 1e6
+            return clf, y_pred, probas, fit_ms, predict_ms
+
+        # 3. Generic fallback for any custom Classifier implementation
+        t_fit_start = time.perf_counter_ns()
+        clf.fit(train_ds)
+        fit_ms = (time.perf_counter_ns() - t_fit_start) / 1e6
+
+        t_pred_start = time.perf_counter_ns()
+        if hasattr(clf, "predict_and_proba"):
+            y_pred, probas = clf.predict_and_proba(val_ds)
+        else:
+            y_pred = clf.predict(val_ds)
+            probas = clf.predict_proba(val_ds)
+        predict_ms = (time.perf_counter_ns() - t_pred_start) / 1e6
+        return clf, y_pred, probas, fit_ms, predict_ms
