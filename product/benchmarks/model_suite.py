@@ -112,3 +112,41 @@ class ModelSuiteBuilder:
                 hyperparams={"k": 11, "metric": "euclidean", "tie_breaker": "distance_weighted"},
             ),
         ]
+
+    @staticmethod
+    def build_even_knn_tie_breaker_suite(
+        even_ks: Sequence[int] = (2, 4, 6),
+    ) -> List[ModelSpec]:
+        """
+        Constructs controlled even-k k-NN configurations comparing all four tie-breaking
+        policies where binary vote ties actively occur.
+        """
+        tie_breakers = [
+            ("majority", "Majority"),
+            ("distance_weighted", "Distance-Weighted"),
+            ("neighbor_reduction", "Neighbor-Reduction"),
+            ("class_prior", "Class-Prior"),
+        ]
+        specs: List[ModelSpec] = []
+        for k in even_ks:
+            for tb_key, tb_label in tie_breakers:
+                specs.append(
+                    ModelSpec(
+                        name=f"k-NN (k={k}, Euclidean, {tb_label}, Z-Score)",
+                        family="k-NN",
+                        group="knn_even_tie_breaker",
+                        builder=lambda k_val=k, tb_val=tb_key: KNNClassifier(
+                            k=k_val,
+                            metric="euclidean",
+                            tie_breaker=tb_val,
+                        ),
+                        scaler="zscore",
+                        hyperparams={
+                            "k": k,
+                            "metric": "euclidean",
+                            "tie_breaker": tb_key,
+                            "is_even_k": True,
+                        },
+                    )
+                )
+        return specs
