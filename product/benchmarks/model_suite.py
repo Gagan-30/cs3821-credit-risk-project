@@ -177,3 +177,56 @@ class ModelSuiteBuilder:
                     )
                 )
         return specs
+
+    @staticmethod
+    def build_laplace_decision_tree_suite(
+        alphas: Sequence[float] = (0.5, 1.0, 2.0),
+    ) -> List[ModelSpec]:
+        """
+        Constructs Laplace-smoothed Decision Trees across Gini and Entropy to evaluate
+        leaf probability calibration and cost-sensitive threshold tuning stability.
+        """
+        specs: List[ModelSpec] = []
+        for criterion, crit_label in (("gini", "Gini"), ("entropy", "Entropy")):
+            for max_depth in (3, 5, None):
+                depth_label = f"max_depth={max_depth}" if max_depth is not None else "Unbounded"
+                for alpha in alphas:
+                    specs.append(
+                        ModelSpec(
+                            name=f"DecisionTree ({crit_label}, {depth_label}, Laplace={alpha})",
+                            family="DecisionTree",
+                            group="dt_laplace_smoothed",
+                            builder=lambda c=criterion, d=max_depth, a=alpha: DecisionTreeClassifier(
+                                criterion=c,
+                                max_depth=d,
+                                laplace_smoothing=a,
+                            ),
+                            scaler="none",
+                            hyperparams={
+                                "criterion": criterion,
+                                "max_depth": max_depth,
+                                "laplace_smoothing": alpha,
+                            },
+                        )
+                    )
+        return specs
+
+    @classmethod
+    def build_default_suite(cls) -> List[ModelSpec]:
+        """
+        Assembles the complete benchmark model suite including 1-NN, odd-k k-NN,
+        even-k tie-breaker comparisons, unsmoothed Decision Trees, and Laplace-smoothed
+        Decision Trees.
+        """
+        return (
+            cls.build_1nn_ablation()
+            + cls.build_odd_knn_suite()
+            + cls.build_even_knn_tie_breaker_suite()
+            + cls.build_decision_tree_baseline_suite()
+            + cls.build_laplace_decision_tree_suite()
+        )
+
+
+def build_default_model_suite() -> List[ModelSpec]:
+    """Convenience function returning the full default benchmark ModelSpec list."""
+    return ModelSuiteBuilder.build_default_suite()
