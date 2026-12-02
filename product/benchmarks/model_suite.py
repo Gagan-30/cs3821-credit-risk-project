@@ -52,4 +52,63 @@ class ModelSuiteBuilder:
             ),
         ]
 
-    
+    @staticmethod
+    def build_odd_knn_suite() -> List[ModelSpec]:
+        return [
+            ModelSpec(
+                name="k-NN (k=3, Euclidean, Majority, Z-Score)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=3, metric="euclidean", tie_breaker="majority"),
+                scaler="zscore",
+                hyperparams={"k": 3, "metric": "euclidean", "tie_breaker": "majority"},
+            ),
+            ModelSpec(
+                name="k-NN (k=5, Euclidean, Majority, Min-Max)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=5, metric="euclidean", tie_breaker="majority"),
+                scaler="minmax",
+                hyperparams={"k": 5, "metric": "euclidean", "tie_breaker": "majority"},
+            ),
+            ModelSpec(
+                name="k-NN (k=5, Euclidean, Majority, Z-Score)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=5, metric="euclidean", tie_breaker="majority"),
+                scaler="zscore",
+                hyperparams={"k": 5, "metric": "euclidean", "tie_breaker": "majority"},
+            ),
+            ModelSpec(
+                name="k-NN (k=5, Manhattan, Majority, Z-Score)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=5, metric="manhattan", tie_breaker="majority"),
+                scaler="zscore",
+                hyperparams={"k": 5, "metric": "manhattan", "tie_breaker": "majority"},
+            ),
+            ModelSpec(
+                name="k-NN (k=5, Euclidean, Distance-Weighted, Z-Score)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=5, metric="euclidean", tie_breaker="distance_weighted"),
+                scaler="zscore",
+                hyperparams={"k": 5, "metric": "euclidean", "tie_breaker": "distance_weighted"},
+            ),
+            ModelSpec(
+                name="k-NN (k=7, Euclidean, Distance-Weighted, Z-Score)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=7, metric="euclidean", tie_breaker="distance_weighted"),
+                scaler="zscore",
+                hyperparams={"k": 7, "metric": "euclidean", "tie_breaker": "distance_weighted"},
+            ),
+            ModelSpec(
+                name="k-NN (k=11, Euclidean, Distance-Weighted, Z-Score)",
+                family="k-NN",
+                group="knn_odd_baseline",
+                builder=lambda: KNNClassifier(k=11, metric="euclidean", tie_breaker="distance_weighted"),
+                scaler="zscore",
+                hyperparams={"k": 11, "metric": "euclidean", "tie_breaker": "distance_weighted"},
+            ),
+        ]
