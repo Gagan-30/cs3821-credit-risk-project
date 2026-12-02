@@ -150,3 +150,30 @@ class ModelSuiteBuilder:
                     )
                 )
         return specs
+
+    @staticmethod
+    def build_decision_tree_baseline_suite() -> List[ModelSpec]:
+        """Constructs unsmoothed (alpha=0.0) Decision Tree baselines across Gini and Entropy."""
+        specs: List[ModelSpec] = []
+        for criterion, crit_label in (("gini", "Gini"), ("entropy", "Entropy")):
+            for max_depth in (2, 3, 5, None):
+                depth_label = f"max_depth={max_depth}" if max_depth is not None else "Unbounded"
+                specs.append(
+                    ModelSpec(
+                        name=f"DecisionTree ({crit_label}, {depth_label})",
+                        family="DecisionTree",
+                        group="dt_unsmoothed_baseline",
+                        builder=lambda c=criterion, d=max_depth: DecisionTreeClassifier(
+                            criterion=c,
+                            max_depth=d,
+                            laplace_smoothing=0.0,
+                        ),
+                        scaler="none",
+                        hyperparams={
+                            "criterion": criterion,
+                            "max_depth": max_depth,
+                            "laplace_smoothing": 0.0,
+                        },
+                    )
+                )
+        return specs
