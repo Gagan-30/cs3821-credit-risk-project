@@ -329,3 +329,130 @@ class BenchmarkRunner:
             probas = clf.predict_proba(val_ds)
         predict_ms = (time.perf_counter_ns() - t_pred_start) / 1e6
         return clf, y_pred, probas, fit_ms, predict_ms
+
+    def _compute_oof_threshold(
+        self,
+        spec: ModelSpec,
+        fold_idx: int,
+        train_raw: Dataset,
+        suite_plan: Optional[_SuiteExecutionPlan],
+    ) -> float:
+        """
+        Computes leakage-free inner-CV OOF threshold for spec on train_raw, reusing
+        inner-fold preprocessing, neighbor lists, tree structures, and identical OOF score vectors.
+        """
+        if not self.tune_thresholds:
+            return self.tuner.bayes_optimal_threshold
+
+        probe = spec.builder()
+
+        # Fallback to standalone ThresholdTuner if running outside a suite plan or for custom classifiers
+        if suite_plan is None or not isinstance(probe, (KNNClassifier, DecisionTreeClassifier)):
+            return self.tuner.fit_optimal_threshold(spec, train_raw)
+
+        n_inner = min(self.inner_splits, len(train_raw))
+        if n_inner < 2:
+            return self.tuner.bayes_optimal_threshold
+
+        # Canonical OOF probability key (models with identical predict_proba share the exact same threshold)
+        if isinstance(probe, KNNClassifier):
+            oof_key: Tuple[Any, ...] = (
+                "knn",
+                spec.scaler,
+                probe.metric,
+                probe.k,
+                probe.tie_breaker == "distance_weighted",
+            )
+        else:
+            oof_key = (
+                "dt",
+                _dt_structure_key(spec.scaler, probe),
+                probe.laplace_smoothing,
+            )
+
+        cache_lookup_key = (fold_idx, oof_key)
+        if cache_lookup_key in suite_plan.oof_threshold_cache:
+            return suite_plan.oof_threshold_cache[cache_lookup_key]
+
+        if fold_idx not in suite_plan.inner_fold_splits:
+            suite_plan.inner_fold_splits[fold_idx] = StratifiedKFold(
+                n_splits=n_inner, shuffle=True, seed=self.seed
+            ).split(train_raw)
+        inner_folds = suite_plan.inner_fold_splits[fold_idx]
+
+        oof_true: List[Any] = []
+        oof_scores: List[float] = []
+
+        for inner_idx, (inner_train_raw, inner_val_raw) in enumerate(inner_folds, start=1):
+            inner_cache = suite_plan.inner_caches.setdefault(
+                (fold_idx, inner_idx), _SplitExecutionCache()
+            )
+            inner_train, inner_val = self._get_preprocessed_pair(
+                spec, inner_train_raw, inner_val_raw, inner_cache
+            )
+
+            if isinstance(probe, KNNClassifier):
+                clf = spec.builder()
+                assert isinstance(clf, KNNClassifier)
+                clf.fit(inner_train)
+                nb_key = (spec.scaler, clf.metric)
+                if nb_key not in inner_cache.knn_neighbors:
+                    max_k = suite_plan.max_k_by_scaler_metric.get(nb_key, clf.k)
+                    inner_cache.knn_neighbors[nb_key] = clf.kneighbors_raw(
+                        inner_val, n_neighbors=max_k
+                    )
+                neighbors_all = inner_cache.knn_neighbors[nb_key]
+                _, probas = clf.predict_and_proba_from_neighbors(neighbors_all)
+                pos_idx = (
+                    clf.classes.index(self.positive_label)
+                    if self.positive_label in clf.classes
+                    else 1
+                )
+                oof_scores.extend(row[pos_idx] for row in probas)
+                oof_true.extend(inner_val.get_labels())
+
+            else:
+                assert isinstance(probe, DecisionTreeClassifier)
+                dt_key = _dt_structure_key(spec.scaler, probe)
+                if dt_key not in inner_cache.dt_count_trees:
+                    dt_fit = spec.builder()
+                    assert isinstance(dt_fit, DecisionTreeClassifier)
+                    dt_fit.fit(inner_train)
+                    assert dt_fit.root is not None
+                    count_root = _build_count_tree(
+                        dt_fit.root,
+                        inner_train.instances,
+                        dt_fit._class_to_idx,
+                        len(dt_fit.classes),
+                    )
+                    inner_cache.dt_count_trees[dt_key] = (
+                        count_root,
+                        list(dt_fit.classes),
+                        dt_fit.n_features_,
+                    )
+
+                count_root, classes, n_features = inner_cache.dt_count_trees[dt_key]
+                if dt_key not in inner_cache.dt_val_leaf_counts:
+                    inner_cache.dt_val_leaf_counts[dt_key] = [
+                        _traverse_count_leaf(count_root, inst, n_features)
+                        for inst in inner_val
+                    ]
+
+                leaf_counts = inner_cache.dt_val_leaf_counts[dt_key]
+                n_classes = len(classes)
+                pos_idx = (
+                    classes.index(self.positive_label)
+                    if self.positive_label in classes
+                    else 1
+                )
+                alpha = probe.laplace_smoothing
+                for counts, total in leaf_counts:
+                    if total == 0:
+                        oof_scores.append(1.0 / n_classes)
+                    else:
+                        oof_scores.append((counts[pos_idx] + alpha) / (total + alpha * n_classes))
+                oof_true.extend(inner_val.get_labels())
+
+        best_thresh, _ = self.tuner.find_optimal_threshold(oof_true, oof_scores)
+        suite_plan.oof_threshold_cache[cache_lookup_key] = best_thresh
+        return best_thresh
